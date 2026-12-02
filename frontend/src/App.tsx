@@ -3,7 +3,8 @@ import { Header } from './components/Header';
 import { SessionDrawer } from './components/SessionDrawer';
 import { ModelSelectorModal } from './components/ModelSelectorModal';
 import { MessageCard } from './components/MessageCard';
-import { ChatInput } from './components/ChatInput';
+import { ChatInput, ChatInputHandle } from './components/ChatInput';
+import { ImageLightboxModal } from './components/ImageLightboxModal';
 import { Session, Message, ModelsConfig, ModelItem } from './types';
 import * as api from './api';
 import { Camera, ArrowRight } from 'lucide-react';
@@ -22,9 +23,9 @@ export function App() {
   const [modelsConfig, setModelsConfig] = useState<ModelsConfig | null>(null);
   const [activeModel, setActiveModel] = useState<string>(() => {
     try {
-      return localStorage.getItem('promptforge_active_model') || 'z-ai/glm-5.3-flash';
+      return localStorage.getItem('promptforge_active_model') || 'meta/muse-spark-1.3-contributor';
     } catch {
-      return 'z-ai/glm-5.3-flash';
+      return 'meta/muse-spark-1.3-contributor';
     }
   });
   const [activeThinking, setActiveThinking] = useState<string>(() => {
@@ -34,6 +35,16 @@ export function App() {
       return 'high';
     }
   });
+  const [targetWords, setTargetWords] = useState<number>(() => {
+    try {
+      const saved = localStorage.getItem('promptforge_target_words');
+      return saved ? parseInt(saved, 10) : 300;
+    } catch {
+      return 300;
+    }
+  });
+
+  const [lightboxImageUrl, setLightboxImageUrl] = useState<string | null>(null);
 
   // UI Drawer & Modal States
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
@@ -46,6 +57,7 @@ export function App() {
   const abortControllerRef = useRef<AbortController | null>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const pollIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const chatInputRef = useRef<ChatInputHandle>(null);
 
   // Synchronous status refs for event listeners and background callbacks
   const isStreamingRef = useRef(false);
@@ -145,6 +157,9 @@ export function App() {
         if (isCompleted) {
           stopPolling();
           pendingGenerationRef.current = null;
+          try {
+            sessionStorage.removeItem('promptforge_pending_gen');
+          } catch {}
           setMessages(freshMsgs);
           setIsStreaming(false);
           setIsCatchingUp(false);
@@ -157,16 +172,30 @@ export function App() {
         if (attempts >= maxAttempts) {
           stopPolling();
           pendingGenerationRef.current = null;
+          try {
+            sessionStorage.removeItem('promptforge_pending_gen');
+          } catch {}
           setIsStreaming(false);
           setIsCatchingUp(false);
           setStreamingError('Prompt generation timed out on server. Tap refresh to check again.');
+          try {
+            const fresh = await api.fetchSession(sessionIdToCheck);
+            setMessages(fresh.messages || []);
+          } catch {}
         }
       } catch {
         if (attempts >= maxAttempts) {
           stopPolling();
           pendingGenerationRef.current = null;
+          try {
+            sessionStorage.removeItem('promptforge_pending_gen');
+          } catch {}
           setIsStreaming(false);
           setIsCatchingUp(false);
+          try {
+            const fresh = await api.fetchSession(sessionIdToCheck);
+            setMessages(fresh.messages || []);
+          } catch {}
         }
       }
     };
@@ -179,18 +208,34 @@ export function App() {
   // Check if server completed an assistant generation while client was dropped or disconnected
   const checkPendingGeneration = useCallback((sessionIdToCheck: string, initialMsgs: Message[]) => {
     const lastMsg = initialMsgs && initialMsgs.length > 0 ? initialMsgs[initialMsgs.length - 1] : null;
-    // If last message is from user and was submitted recently (< 150 seconds ago), poll for completion
-    if (lastMsg && lastMsg.role === 'user' && (Date.now() - lastMsg.created_at) < 150000) {
+    let storedPending: { sessionId: string; userMessageId: string; startedAt: number } | null = null;
+    try {
+      const raw = sessionStorage.getItem('promptforge_pending_gen');
+      if (raw) storedPending = JSON.parse(raw);
+    } catch {}
+
+    const isMatch =
+      storedPending &&
+      storedPending.sessionId === sessionIdToCheck &&
+      lastMsg &&
+      lastMsg.role === 'user' &&
+      (lastMsg.id === storedPending.userMessageId || Math.abs(lastMsg.created_at - storedPending.startedAt) < 3000) &&
+      (Date.now() - storedPending.startedAt) < 150000;
+
+    if (isMatch) {
       pendingGenerationRef.current = {
         sessionId: sessionIdToCheck,
-        userMessageId: lastMsg.id,
-        userMessageContent: lastMsg.content,
-        startedAt: lastMsg.created_at,
+        userMessageId: lastMsg!.id,
+        userMessageContent: lastMsg!.content,
+        startedAt: storedPending!.startedAt,
       };
-      startCatchUp(sessionIdToCheck, lastMsg.created_at);
+      startCatchUp(sessionIdToCheck, storedPending!.startedAt);
     } else {
       stopPolling();
       pendingGenerationRef.current = null;
+      try {
+        sessionStorage.removeItem('promptforge_pending_gen');
+      } catch {}
       setIsStreaming(false);
       setIsCatchingUp(false);
     }
@@ -222,6 +267,12 @@ export function App() {
       } else if (configFallback?.default_model) {
         setActiveModel(configFallback.default_model);
       }
+      if (data.target_words) {
+        setTargetWords(data.target_words);
+        try {
+          localStorage.setItem('promptforge_target_words', data.target_words.toString());
+        } catch {}
+      }
       setMessages(data.messages || []);
       updateUrlSession(data.id);
       setTimeout(() => scrollToBottom('auto'), 50);
@@ -241,10 +292,11 @@ export function App() {
     stopPolling();
     try {
       const cfg = cfgOverride || modelsConfig;
-      const modelToUse = activeModel || cfg?.default_model || 'z-ai/glm-5.3-flash';
+      const modelToUse = activeModel || cfg?.default_model || 'meta/muse-spark-1.3-contributor';
       const created = await api.createSession({
         title: 'New Session',
         model: modelToUse,
+        target_words: targetWords,
       });
       setSessions((prev) => [created, ...prev]);
       setCurrentSessionId(created.id);
@@ -255,6 +307,20 @@ export function App() {
       updateUrlSession(created.id);
     } catch (err) {
       console.error('Failed to create new session:', err);
+    }
+  };
+
+  const handleTargetWordsChange = async (words: number) => {
+    setTargetWords(words);
+    try {
+      localStorage.setItem('promptforge_target_words', words.toString());
+    } catch {}
+    if (currentSessionId) {
+      try {
+        await api.updateSession(currentSessionId, { target_words: words });
+      } catch (err) {
+        console.warn('Failed to sync target_words with session:', err);
+      }
     }
   };
 
@@ -449,14 +515,165 @@ export function App() {
     }
   };
 
-  // Send message and stream AI response
-  const handleSendMessage = async (text: string) => {
-    if (!text.trim() || isStreaming) return;
+  // Delete individual chat message
+  const handleDeleteMessage = async (message: Message) => {
+    if (!currentSessionId || isStreaming || isCatchingUp) return;
     setStreamingError(null);
 
+    // Optimistically update message list to feel instant
+    const prevMessages = messages;
+    setMessages((prev) => prev.filter((m) => m.id !== message.id));
+
+    try {
+      pendingGenerationRef.current = null;
+      try {
+        sessionStorage.removeItem('promptforge_pending_gen');
+      } catch {}
+
+      await api.deleteMessage(currentSessionId, message.id);
+      const freshData = await api.fetchSession(currentSessionId);
+      setMessages(freshData.messages || []);
+      const freshSessions = await api.fetchSessions();
+      setSessions(freshSessions);
+    } catch (err: any) {
+      console.error('Failed to delete message:', err);
+      setMessages(prevMessages); // Rollback
+      setStreamingError(err.message || 'Failed to delete message');
+    }
+  };
+
+  // Rewind session to target message
+  const handleRewindMessage = async (message: Message) => {
+    if (!currentSessionId || isStreaming || isCatchingUp) return;
+    setStreamingError(null);
+    const isUserMsg = message.role === 'user';
+    const prevMessages = messages;
+
+    // Optimistically truncate conversation history
+    const targetIdx = messages.findIndex((m) => m.id === message.id);
+    if (targetIdx !== -1) {
+      if (isUserMsg) {
+        setMessages((prev) => prev.slice(0, targetIdx));
+      } else {
+        setMessages((prev) => prev.slice(0, targetIdx + 1));
+      }
+    }
+
+    try {
+      pendingGenerationRef.current = null;
+      try {
+        sessionStorage.removeItem('promptforge_pending_gen');
+      } catch {}
+
+      await api.rewindSession(currentSessionId, message.id, isUserMsg);
+
+      const freshData = await api.fetchSession(currentSessionId);
+      setMessages(freshData.messages || []);
+
+      if (isUserMsg) {
+        // If message was an image-only conversion prompt, leave input text empty so user can type cleanly
+        const textToRestore = (message.content === 'Analyze this reference image and convert it into a prompt.' && message.image_url)
+          ? ''
+          : (message.content || '');
+
+        chatInputRef.current?.prefillDraft(
+          textToRestore,
+          message.image_url || undefined,
+          message.target_words || targetWords
+        );
+      } else if (message.target_words) {
+        handleTargetWordsChange(message.target_words);
+      }
+
+      const freshSessions = await api.fetchSessions();
+      setSessions(freshSessions);
+    } catch (err: any) {
+      console.error('Failed to rewind session:', err);
+      setMessages(prevMessages); // Rollback
+      setStreamingError(err.message || 'Failed to rewind session');
+    }
+  };
+
+  // Branch session from target message
+  const handleBranchMessage = async (message: Message) => {
+    if (!currentSessionId || isStreaming || isCatchingUp) return;
+    try {
+      const branched = await api.branchSession(currentSessionId, message.id);
+
+      // Stop any pending streams or timers from previous session
+      stopPolling();
+      if (abortControllerRef.current) {
+        abortControllerRef.current.abort();
+        abortControllerRef.current = null;
+      }
+      pendingGenerationRef.current = null;
+      try {
+        sessionStorage.removeItem('promptforge_pending_gen');
+      } catch {}
+      setIsStreaming(false);
+      setIsCatchingUp(false);
+
+      // Optimistically add branched session to sidebar
+      setSessions((prev) => [
+        {
+          id: branched.id,
+          title: branched.title,
+          model: branched.model,
+          target_words: branched.target_words || 300,
+          created_at: branched.created_at,
+          updated_at: branched.updated_at,
+          message_count: branched.messages?.length || 0,
+          last_message:
+            branched.messages && branched.messages.length > 0
+              ? branched.messages[branched.messages.length - 1].content
+              : undefined,
+        },
+        ...prev.filter((s) => s.id !== branched.id),
+      ]);
+
+      setCurrentSessionId(branched.id);
+      currentSessionIdRef.current = branched.id;
+      try {
+        localStorage.setItem('promptforge_active_session_id', branched.id);
+      } catch {}
+      updateUrlSession(branched.id);
+
+      if (branched.model) {
+        setActiveModel(branched.model);
+        try {
+          localStorage.setItem('promptforge_active_model', branched.model);
+        } catch {}
+      }
+      if (branched.target_words) {
+        setTargetWords(branched.target_words);
+        try {
+          localStorage.setItem('promptforge_target_words', branched.target_words.toString());
+        } catch {}
+      }
+
+      setMessages(branched.messages || []);
+      setTimeout(() => scrollToBottom('smooth'), 50);
+
+      const freshSessions = await api.fetchSessions();
+      setSessions(freshSessions);
+    } catch (err: any) {
+      console.error('Failed to branch session:', err);
+      setStreamingError(err.message || 'Failed to branch session');
+    }
+  };
+
+  // Send message and stream AI response
+  const handleSendMessage = async (text: string, imageUrl?: string, wordsToUse?: number) => {
+    if ((!text.trim() && !imageUrl) || isStreaming) return;
+    setStreamingError(null);
+
+    const words = wordsToUse || targetWords;
     let sessionId = currentSessionId;
     if (!sessionId) {
-      const newSess = await api.createSession({ model: activeModel });
+      const newSess = await api.createSession({
+        model: activeModel,
+        target_words: words,
+      });
       setSessions((prev) => [newSess, ...prev]);
       sessionId = newSess.id;
       setCurrentSessionId(sessionId);
@@ -464,29 +681,45 @@ export function App() {
     }
 
     const now = Date.now();
+    const userMsgId = (typeof crypto !== 'undefined' && crypto.randomUUID)
+      ? crypto.randomUUID().replace(/-/g, '')
+      : `usr_${now}_${Math.random().toString(36).slice(2, 9)}`;
+    const asstMsgId = (typeof crypto !== 'undefined' && crypto.randomUUID)
+      ? crypto.randomUUID().replace(/-/g, '')
+      : `asst_${now}_${Math.random().toString(36).slice(2, 9)}`;
+
     const userMessage: Message = {
-      id: `user-${now}`,
+      id: userMsgId,
       session_id: sessionId,
       role: 'user',
-      content: text,
+      content: text.trim() || (imageUrl ? 'Analyze this reference image and convert it into a prompt.' : ''),
+      image_url: imageUrl,
+      target_words: words,
       created_at: now,
     };
 
     const pendingAssistantMessage: Message = {
-      id: `asst-${now}`,
+      id: asstMsgId,
       session_id: sessionId,
       role: 'assistant',
       content: '',
       thinking: '',
+      target_words: words,
       created_at: now + 1,
     };
 
     pendingGenerationRef.current = {
       sessionId,
       userMessageId: userMessage.id,
-      userMessageContent: text,
+      userMessageContent: userMessage.content,
       startedAt: now,
     };
+    try {
+      sessionStorage.setItem(
+        'promptforge_pending_gen',
+        JSON.stringify({ sessionId, userMessageId: userMessage.id, startedAt: now })
+      );
+    } catch {}
 
     setMessages((prev) => [...prev, userMessage, pendingAssistantMessage]);
     setIsStreaming(true);
@@ -502,11 +735,23 @@ export function App() {
       await api.streamChat(
         sessionId,
         {
-          message: text,
+          message: text.trim() || (imageUrl ? 'Analyze this reference image and convert it into a prompt.' : ''),
+          image_url: imageUrl,
+          target_words: words,
           model: activeModel,
           thinking: activeThinking,
+          user_message_id: userMsgId,
+          assistant_message_id: asstMsgId,
         },
         (chunk) => {
+          if (chunk.type === 'start') {
+            if (chunk.user_message_id && chunk.user_message_id !== userMsgId) {
+              setMessages((prev) =>
+                prev.map((m) => (m.id === userMsgId ? { ...m, id: chunk.user_message_id! } : m))
+              );
+            }
+          }
+
           if (chunk.type === 'error') {
             setStreamingError(chunk.error || 'Upstream error occurred');
             return;
@@ -542,6 +787,9 @@ export function App() {
           if (chunk.type === 'done') {
             streamCompletedNormally = true;
             pendingGenerationRef.current = null;
+            try {
+              sessionStorage.removeItem('promptforge_pending_gen');
+            } catch {}
             if (chunk.id && chunk.content !== undefined) {
               setMessages((prev) => {
                 const last = prev[prev.length - 1];
@@ -553,6 +801,7 @@ export function App() {
                       id: chunk.id!,
                       content: chunk.content!,
                       thinking: chunk.thinking !== undefined ? chunk.thinking : last.thinking,
+                      target_words: chunk.target_words || words,
                     },
                   ];
                 }
@@ -579,12 +828,22 @@ export function App() {
         // Explicitly aborted (user pressed stop or rehydrate took over)
         return;
       }
-      if (err?.status && err.status >= 400 && err.status < 500) {
-        // Client error (404, 400) - display fatal error rather than silent futile catch-up
+      if (err?.status && err.status >= 400) {
+        // HTTP API error (4xx or 5xx) - display fatal error rather than entering futile 60s catchup
         setStreamingError(err.message || 'Request failed');
         setIsStreaming(false);
         setIsCatchingUp(false);
         pendingGenerationRef.current = null;
+        try {
+          sessionStorage.removeItem('promptforge_pending_gen');
+        } catch {}
+        // Synchronize with server to remove any uncommitted assistant placeholder
+        if (sessionId) {
+          try {
+            const fresh = await api.fetchSession(sessionId);
+            setMessages(fresh.messages || []);
+          } catch {}
+        }
         return;
       }
       // Stream interrupted, network dropped, or iOS WebKit "TypeError: Load failed"
@@ -601,13 +860,23 @@ export function App() {
     }
   };
 
-  const handleStopStreaming = () => {
+  const handleStopStreaming = async () => {
     stopPolling();
     if (abortControllerRef.current) {
       abortControllerRef.current.abort();
       abortControllerRef.current = null;
     }
+    if (currentSessionId) {
+      await api.cancelSession(currentSessionId);
+      try {
+        const freshData = await api.fetchSession(currentSessionId);
+        setMessages(freshData.messages || []);
+      } catch {}
+    }
     pendingGenerationRef.current = null;
+    try {
+      sessionStorage.removeItem('promptforge_pending_gen');
+    } catch {}
     setIsStreaming(false);
     setIsCatchingUp(false);
   };
@@ -678,6 +947,12 @@ export function App() {
 
       {/* Message Thread Scroll Container */}
       <main className="flex-1 overflow-y-auto px-3 sm:px-4 py-4 message-scroll-thread max-w-4xl w-full mx-auto">
+        {streamingError && (
+          <div className="p-3 my-2 rounded-xl bg-red-950/40 border border-red-900/60 text-red-300 text-xs font-mono">
+            {streamingError}
+          </div>
+        )}
+
         {messages.length === 0 ? (
           <div className="h-full flex flex-col items-center justify-center text-center px-4 py-8 animate-in fade-in duration-300">
             <div className="w-12 h-12 rounded-2xl bg-zinc-950 border border-zinc-800 flex items-center justify-center mb-4 text-zinc-300 shadow-xl">
@@ -716,26 +991,28 @@ export function App() {
                 message={msg}
                 isStreaming={isStreaming && index === messages.length - 1}
                 isCatchingUp={isCatchingUp && index === messages.length - 1}
+                onImageClick={(url) => setLightboxImageUrl(url)}
+                onRewind={handleRewindMessage}
+                onBranch={handleBranchMessage}
+                onDelete={handleDeleteMessage}
               />
             ))}
 
-            {streamingError && (
-              <div className="p-3 my-2 rounded-xl bg-red-950/40 border border-red-900/60 text-red-300 text-xs font-mono">
-                {streamingError}
-              </div>
-            )}
-            <div ref={messagesEndRef} className="h-4" />
+            <div ref={messagesEndRef} className="h-20" />
           </div>
         )}
       </main>
 
       {/* Bottom Chat Input */}
       <ChatInput
+        ref={chatInputRef}
         onSendMessage={handleSendMessage}
         onStopStreaming={handleStopStreaming}
         isStreaming={isStreaming}
         isCatchingUp={isCatchingUp}
         sessionId={currentSessionId}
+        targetWords={targetWords}
+        onTargetWordsChange={handleTargetWordsChange}
       />
 
       {/* Session Drawer */}
@@ -761,6 +1038,12 @@ export function App() {
         onAddModel={handleAddModel}
         onDeleteModel={handleDeleteModel}
         onSetDefault={handleSetDefault}
+      />
+
+      {/* Full-Resolution Image Lightbox Modal */}
+      <ImageLightboxModal
+        imageUrl={lightboxImageUrl}
+        onClose={() => setLightboxImageUrl(null)}
       />
     </div>
   );

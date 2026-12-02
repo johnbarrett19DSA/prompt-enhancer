@@ -7,17 +7,43 @@ from .config import MODELS_FILE
 
 DEFAULT_MODELS = [
     {
-        "id": "z-ai/glm-5.3-flash",
-        "name": "GLM 5.3 Flash (Default)",
-        "description": "Fast reasoning flagship with deep thinking capabilities",
+        "id": "meta/muse-spark-1.3-contributor",
+        "name": "Muse Spark 1.3 Contributor (Default)",
+        "description": "Meta Muse specialized vision-prompt synthesis with thinking",
         "supports_thinking": True,
+        "supports_vision": True,
         "is_default": True
+    },
+    {
+        "id": "z-ai/glm-5.3-flash",
+        "name": "GLM 5.3 Flash",
+        "description": "Fast multimodal reasoning flagship with deep thinking",
+        "supports_thinking": True,
+        "supports_vision": True,
+        "is_default": False
+    },
+    {
+        "id": "qwen/qwen2.5-vl-72b-instruct",
+        "name": "Qwen 2.5 VL 72B Instruct",
+        "description": "Top-tier open vision-language model for meticulous visual analysis",
+        "supports_thinking": False,
+        "supports_vision": True,
+        "is_default": False
+    },
+    {
+        "id": "deepseek/deepseek-v4-flash-vision-exp",
+        "name": "DeepSeek V4 Flash Vision",
+        "description": "Ultra-fast multimodal vision reasoning engine",
+        "supports_thinking": False,
+        "supports_vision": True,
+        "is_default": False
     },
     {
         "id": "z-ai/glm-5.3-flash-uncensored",
         "name": "GLM 5.3 Flash Uncensored",
         "description": "Uncensored fast reasoning flagship",
         "supports_thinking": True,
+        "supports_vision": True,
         "is_default": False
     },
     {
@@ -25,6 +51,7 @@ DEFAULT_MODELS = [
         "name": "GLM 5.3 Thinking",
         "description": "Flagship reasoning model fine-tuned for deep thinking",
         "supports_thinking": True,
+        "supports_vision": True,
         "is_default": False
     },
     {
@@ -32,6 +59,7 @@ DEFAULT_MODELS = [
         "name": "Kimi k2.6 (Thinking)",
         "description": "Advanced long-context reasoning with deep thought traces",
         "supports_thinking": True,
+        "supports_vision": True,
         "is_default": False
     },
     {
@@ -39,13 +67,7 @@ DEFAULT_MODELS = [
         "name": "DeepSeek V4.1 Flash (Thinking)",
         "description": "Ultra-fast reasoning model with thinking capabilities",
         "supports_thinking": True,
-        "is_default": False
-    },
-    {
-        "id": "meta/muse-spark-1.3-contributor",
-        "name": "Muse Spark 1.3 Contributor",
-        "description": "Meta Muse specialized vision-prompt synthesis",
-        "supports_thinking": True,
+        "supports_vision": False,
         "is_default": False
     },
     {
@@ -53,6 +75,7 @@ DEFAULT_MODELS = [
         "name": "DeepSeek R1",
         "description": "State-of-the-art open reasoning model",
         "supports_thinking": True,
+        "supports_vision": False,
         "is_default": False
     },
     {
@@ -60,6 +83,7 @@ DEFAULT_MODELS = [
         "name": "Qwen 3.8 27B Thinking",
         "description": "Dense reasoning model fine-tuned for structured prompts",
         "supports_thinking": True,
+        "supports_vision": False,
         "is_default": False
     },
     {
@@ -67,6 +91,7 @@ DEFAULT_MODELS = [
         "name": "Meta Muse Glimmer 30B",
         "description": "Large parameter prompt & creative vision architect",
         "supports_thinking": False,
+        "supports_vision": False,
         "is_default": False
     }
 ]
@@ -78,10 +103,11 @@ class ModelItem(BaseModel):
     name: str
     description: Optional[str] = ""
     supports_thinking: bool = True
+    supports_vision: bool = False
     is_default: bool = False
 
 class ModelsConfig(BaseModel):
-    default_model: str = "z-ai/glm-5.3-flash"
+    default_model: str = "meta/muse-spark-1.3-contributor"
     default_thinking: str = "high"
     thinking_levels: List[str] = THINKING_LEVELS
     models: List[ModelItem] = Field(default_factory=lambda: [ModelItem(**m) for m in DEFAULT_MODELS])

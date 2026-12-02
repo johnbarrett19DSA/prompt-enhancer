@@ -5,15 +5,17 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, JSONResponse
 
-from .config import CORS_ORIGINS, BASE_DIR
+from .config import CORS_ORIGINS, BASE_DIR, UPLOADS_DIR
 from .database import init_db
 from .models_store import get_models_config
 from .routes.sessions import router as sessions_router
 from .routes.models import router as models_router
+from .routes.uploads import router as uploads_router
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Initialize SQLite database and models config
+    # Initialize SQLite database, uploads directory and models config
+    UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
     await init_db()
     await get_models_config()
     yield
@@ -34,9 +36,13 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+# Mount uploads static directory for serving reference images
+app.mount("/api/uploads", StaticFiles(directory=UPLOADS_DIR), name="uploads")
+
 # Register API routers
 app.include_router(sessions_router)
 app.include_router(models_router)
+app.include_router(uploads_router)
 
 @app.get("/api/health")
 async def health_check():
